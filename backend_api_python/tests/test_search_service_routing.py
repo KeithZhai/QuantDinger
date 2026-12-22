@@ -162,14 +162,15 @@ def test_tinyfish_request_mapping_and_result_cut(monkeypatch):
     assert kwargs["headers"] == {"X-API-Key": "tf-key", "X-TF-Client-Name": "quantdinger"}
 
 
-def test_tinyfish_recency_is_capped_and_skipped_without_days(monkeypatch):
+def test_tinyfish_recency_is_skipped_for_research_and_undated_searches(monkeypatch):
     get = Mock(return_value=_tinyfish_response(payload={"results": []}))
     monkeypatch.setattr(search_module.requests, "get", get)
     provider = search_module.TinyFishSearchProvider(["tf-key"])
-    provider._do_search("q", "tf-key", 5, days=36500)
-    assert get.call_args.kwargs["params"]["recency_minutes"] == 5_256_000
-    provider._do_search("q", "tf-key", 5, days=0)
-    assert "recency_minutes" not in get.call_args.kwargs["params"]
+    provider._do_search("q", "tf-key", 5, days=365)
+    assert get.call_args.kwargs["params"]["recency_minutes"] == 365 * 1440
+    for days in (0, 3650, 36500):
+        provider._do_search("q", "tf-key", 5, days=days)
+        assert "recency_minutes" not in get.call_args.kwargs["params"]
 
 
 def test_tinyfish_failures_are_reported_without_the_key(monkeypatch):

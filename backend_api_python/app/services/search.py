@@ -258,8 +258,8 @@ class TinyFishSearchProvider(BaseSearchProvider):
     """Search with TinySearch, TinyFish's web search API (https://docs.tinyfish.ai/tinysearch/api/search)."""
 
     _URL = "https://api.search.tinyfish.ai"
-    # The API caps recency_minutes at ten years.
-    _MAX_RECENCY_MINUTES = 5_256_000
+    # search_research asks for 3650 days; send no filter so undated pages stay.
+    _UNDATED_DAYS = 3650
 
     def __init__(self, api_keys: List[str]):
         super().__init__(api_keys, "TinyFish")
@@ -273,8 +273,8 @@ class TinyFishSearchProvider(BaseSearchProvider):
         if not api_key or not all("!" <= c <= "~" for c in api_key):
             return failed("TinyFish API key is malformed")
         params: Dict[str, Any] = {"query": query[:2000]}
-        if days and days > 0:
-            params["recency_minutes"] = min(int(days) * 1440, self._MAX_RECENCY_MINUTES)
+        if days and 0 < days < self._UNDATED_DAYS:
+            params["recency_minutes"] = int(days) * 1440
         try:
             response = requests.get(
                 self._URL,
