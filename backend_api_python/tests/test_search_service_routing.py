@@ -12,6 +12,7 @@ def _set_search_env(monkeypatch, **overrides):
         "SEARCH_MAX_RESULTS": "10",
         "TAVILY_API_KEYS": "",
         "SERPAPI_KEYS": "",
+        "TINYFISH_API_KEYS": "",
         "ALPHA_VANTAGE_API_KEY": "",
         "SEARCH_GOOGLE_API_KEY": "",
         "SEARCH_GOOGLE_CX": "",
@@ -43,7 +44,7 @@ def test_settings_schema_exposes_only_supported_search_providers():
 
     fields = {item['key']: item for group in CONFIG_SCHEMA.values() for item in group['items']}
     assert fields['SEARCH_PROVIDER']['options'] == [
-        'tavily', 'searxng', 'gdelt', 'serpapi', 'google', 'duckduckgo', 'none',
+        'tavily', 'searxng', 'gdelt', 'serpapi', 'tinyfish', 'google', 'duckduckgo', 'none',
     ]
     assert 'SEARCH_BING_API_KEY' not in fields
 
@@ -117,3 +118,80 @@ def test_gdelt_result_limit_is_effective(monkeypatch):
         assert len(response.results) == 2
     finally:
         clear_config_cache()
+
+
+def _tinyfish_response(status=200, payload=None):
+    response = Mock(status_code=status)
+    response.json.return_value = payload if payload is not None else {}
+    return response
+
+
+def test_tinyfish_registers_only_with_a_key_and_joins_the_fallback_order(monkeypatch):
+    _set_search_env(monkeypatch, SEARCH_PROVIDER="tavily")
+    try:
+        assert "TinyFish" not in [p.name for p in search_module.SearchService()._providers]
+    finally:
+        clear_config_cache()
+    _set_search_env(monkeypatch, SEARCH_PROVIDER="tinyfish", TINYFISH_API_KEYS="tf-key", SERPAPI_KEYS="serp-key")
+    try:
+        service = search_module.SearchService()
+        assert [p.name for p in service._providers] == ["TinyFish", "GDELT", "SerpAPI", "DuckDuckGo"]
+        status = {row["provider"]: row for row in service.provider_status()}
+        assert status["TinyFish"]["configured"] and status["TinyFish"]["registered"]
+    finally:
+        clear_config_cache()
+
+
+def test_tinyfish_request_mapping_and_result_cut(monkeypatch):
+    get = Mock(return_value=_tinyfish_response(payload={"results": [
+        {"title": "A", "url": "https://a.example/x", "snippet": "s" * 600, "site_name": "A Site", "date": "2026-12-01"},
+        {"title": "no url"},
+        {"title": "B", "url": "https://b.example/"},
+        {"title": "C", "url": "https://c.example/"},
+    ]}))
+    monkeypatch.setattr(search_module.requests, "get", get)
+    response = search_module.TinyFishSearchProvider(["tf-key"])._do_search("q" * 2100, "tf-key", 2, days=3)
+
+    assert response.success and [r.url for r in response.results] == ["https://a.example/x", "https://b.example/"]
+    first = response.results[0]
+    assert len(first.snippet) == 500 and first.source == "A Site" and first.published_date == "2026-12-01"
+    assert response.results[1].source == "b.example"
+    args, kwargs = get.call_args
+    assert args == ("https://api.search.tinyfish.ai",)
+    assert kwargs["params"] == {"query": "q" * 2000, "recency_minutes": 3 * 1440}
+    assert kwargs["headers"] == {"X-API-Key": "tf-key", "X-TF-Client-Name": "quantdinger"}
+
+
+def test_tinyfish_recency_is_capped_and_skipped_without_days(monkeypatch):
+    get = Mock(return_value=_tinyfish_response(payload={"results": []}))
+    monkeypatch.setattr(search_module.requests, "get", get)
+    provider = search_module.TinyFishSearchProvider(["tf-key"])
+    provider._do_search("q", "tf-key", 5, days=36500)
+    assert get.call_args.kwargs["params"]["recency_minutes"] == 5_256_000
+    provider._do_search("q", "tf-key", 5, days=0)
+    assert "recency_minutes" not in get.call_args.kwargs["params"]
+
+
+def test_tinyfish_failures_are_reported_without_the_key(monkeypatch):
+    provider = search_module.TinyFishSearchProvider(["tf-key"])
+    get = Mock()
+    monkeypatch.setattr(search_module.requests, "get", get)
+    for bad_key in ("SECRET\nKEY", "SECRET-é"):
+        response = provider._do_search("q", bad_key, 5)
+        assert not response.success and "SECRET" not in response.error_message
+    get.assert_not_called()
+
+    for status, hint in ((401, "check TINYFISH_API_KEYS"), (402, "no credits"), (403, "refused"), (500, "HTTP 500")):
+        get.return_value = _tinyfish_response(status, {"error": {"message": "tf-key"}})
+        response = provider._do_search("q", "tf-key", 5)
+        assert not response.success and hint in response.error_message and "tf-key" not in response.error_message
+
+    get.side_effect = search_module.requests.ConnectionError("https://api.search.tinyfish.ai tf-key")
+    response = provider._do_search("q", "tf-key", 5)
+    assert not response.success and "tf-key" not in response.error_message
+    get.side_effect = None
+
+    for payload in ({"results": None}, {"results": []}):
+        get.return_value = _tinyfish_response(payload=payload)
+        response = provider._do_search("q", "tf-key", 5)
+        assert not response.success and response.results == []

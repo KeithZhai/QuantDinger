@@ -254,6 +254,61 @@ class SerpAPISearchProvider(BaseSearchProvider):
             )
 
 
+class TinyFishSearchProvider(BaseSearchProvider):
+    """Search with TinySearch, TinyFish's web search API (https://docs.tinyfish.ai/tinysearch/api/search)."""
+
+    _URL = "https://api.search.tinyfish.ai"
+    # The API caps recency_minutes at ten years.
+    _MAX_RECENCY_MINUTES = 5_256_000
+
+    def __init__(self, api_keys: List[str]):
+        super().__init__(api_keys, "TinyFish")
+
+    def _do_search(self, query: str, api_key: str, max_results: int, days: int = 7) -> SearchResponse:
+        """Query TinySearch; it has no count parameter, so results are cut here."""
+        def failed(message: str) -> SearchResponse:
+            return SearchResponse(query=query, results=[], provider=self.name, success=False, error_message=message)
+
+        # requests quotes a malformed header value in its exception text.
+        if not api_key or not all("!" <= c <= "~" for c in api_key):
+            return failed("TinyFish API key is malformed")
+        params: Dict[str, Any] = {"query": query[:2000]}
+        if days and days > 0:
+            params["recency_minutes"] = min(int(days) * 1440, self._MAX_RECENCY_MINUTES)
+        try:
+            response = requests.get(
+                self._URL,
+                params=params,
+                headers={"X-API-Key": api_key, "X-TF-Client-Name": "quantdinger"},
+                timeout=15,
+            )
+        except requests.RequestException as e:
+            return failed(f"TinyFish request failed ({type(e).__name__})")
+        if response.status_code != 200:
+            hint = {401: ", check TINYFISH_API_KEYS", 402: ", no credits left", 403: ", request refused"}
+            return failed(f"HTTP {response.status_code}{hint.get(response.status_code, '')}")
+        try:
+            items = response.json().get("results") or []
+        except (ValueError, AttributeError):
+            return failed("TinyFish returned an invalid response")
+        results = []
+        for item in items:
+            if not isinstance(item, dict) or not item.get("url"):
+                continue
+            url = str(item["url"])
+            results.append(SearchResult(
+                title=str(item.get("title") or ""),
+                snippet=str(item.get("snippet") or "")[:500],
+                url=url,
+                source=item.get("site_name") or self._extract_domain(url),
+                published_date=item.get("date"),
+            ))
+            if len(results) >= max_results:
+                break
+        return SearchResponse(query=query, results=results, provider=self.name, success=bool(results),
+                              error_message=None if results else "TinyFish returned no results")
+
+
 class GoogleSearchProvider(BaseSearchProvider):
     """Search with Google Custom Search."""
     
@@ -678,6 +733,11 @@ class SearchService:
             provider_map["serpapi"] = SerpAPISearchProvider(serpapi_keys)
             logger.info(f"SerpAPI search is configured with {len(serpapi_keys)} API key(s)")
 
+        tinyfish_keys = APIKeys.TINYFISH_API_KEYS
+        if tinyfish_keys:
+            provider_map["tinyfish"] = TinyFishSearchProvider(tinyfish_keys)
+            logger.info(f"TinyFish search is configured with {len(tinyfish_keys)} API key(s)")
+
         alpha_key = APIKeys.ALPHA_VANTAGE_API_KEY
         if alpha_key:
             provider_map["alpha_vantage"] = AlphaVantageNewsProvider(alpha_key)
@@ -695,7 +755,7 @@ class SearchService:
         if preferred:
             self._providers.append(provider_map.pop(preferred))
 
-        for key in ("tavily", "searxng", "gdelt", "serpapi", "alpha_vantage", "google", "duckduckgo"):
+        for key in ("tavily", "searxng", "gdelt", "serpapi", "tinyfish", "alpha_vantage", "google", "duckduckgo"):
             provider = provider_map.pop(key, None)
             if provider:
                 self._providers.append(provider)
@@ -718,6 +778,7 @@ class SearchService:
             "Tavily": bool(APIKeys.TAVILY_API_KEYS),
             "SearXNG": bool(SearXNGConfig.CONFIGURED),
             "SerpAPI": bool(APIKeys.SERPAPI_KEYS),
+            "TinyFish": bool(APIKeys.TINYFISH_API_KEYS),
             "AlphaVantage": bool(APIKeys.ALPHA_VANTAGE_API_KEY),
             "GDELT": self.provider not in {"none", "off", "disabled"},
             "DuckDuckGo": self.provider not in {"none", "off", "disabled"},
@@ -732,7 +793,7 @@ class SearchService:
                 "available": bool(active_available.get(name)),
                 "note": _search_provider_note(name, bool(configured.get(name)), name in active_names),
             }
-            for name in ("Tavily", "SearXNG", "GDELT", "SerpAPI", "AlphaVantage", "Google", "DuckDuckGo")
+            for name in ("Tavily", "SearXNG", "GDELT", "SerpAPI", "TinyFish", "AlphaVantage", "Google", "DuckDuckGo")
         ]
 
     def _effective_result_limit(self, requested: Optional[int]) -> int:
@@ -905,6 +966,8 @@ def _search_provider_note(name: str, configured: bool, registered: bool) -> str:
         return "Set SEARCH_SEARXNG_BASE_URL to enable SearXNG metasearch fallback."
     if name == "SerpAPI" and not configured:
         return "Set SERPAPI_KEYS to enable SerpAPI Google/Bing search."
+    if name == "TinyFish" and not configured:
+        return "Set TINYFISH_API_KEYS to enable TinySearch web search."
     if name == "AlphaVantage" and not configured:
         return "Set ALPHA_VANTAGE_API_KEY to enable company news and sentiment."
     if name == "GDELT" and configured:

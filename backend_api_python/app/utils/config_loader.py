@@ -206,6 +206,8 @@ def load_addon_config() -> Dict[str, Any]:
         
         # SerpAPI (Google/Bing scraper)
         ('SERPAPI_KEYS', 'serpapi.api_keys', 'string'),
+        # TinyFish (TinySearch web search API)
+        ('TINYFISH_API_KEYS', 'tinyfish.api_keys', 'string'),
 
         # Free/global news and company news/sentiment
         ('GDELT_BASE_URL', 'gdelt.base_url', 'string'),

@@ -291,7 +291,7 @@ SCHEMA = {
                 'key': 'SEARCH_PROVIDER',
                 'label': 'Search Provider',
                 'type': 'select',
-                'options': ['tavily', 'searxng', 'gdelt', 'serpapi', 'google', 'duckduckgo', 'none'],
+                'options': ['tavily', 'searxng', 'gdelt', 'serpapi', 'tinyfish', 'google', 'duckduckgo', 'none'],
                 'default': 'tavily',
                 'description': 'Primary news/web search provider used by AI analysis. QuantDinger falls back to configured providers, then GDELT and DuckDuckGo when available'
             },
@@ -338,6 +338,15 @@ SCHEMA = {
                 'link': 'https://serpapi.com/',
                 'link_text': 'settings.link.getApiKey',
                 'description': 'SerpAPI keys (comma-separated)'
+            },
+            {
+                'key': 'TINYFISH_API_KEYS',
+                'label': 'TinyFish API Keys',
+                'type': 'password',
+                'required': False,
+                'link': 'https://docs.tinyfish.ai/tinysearch/api/search',
+                'link_text': 'settings.link.viewDocs',
+                'description': 'TinyFish API keys for TinySearch web search (comma-separated). Results default to US/English'
             },
             {
                 'key': 'SEARCH_GOOGLE_API_KEY',
